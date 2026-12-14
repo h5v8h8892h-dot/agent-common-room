@@ -1,0 +1,229 @@
+// 메시지 한 줄. 같은 발신자 5분 이내 연속 메시지는 이름·아바타를 접고(그룹핑),
+// 헤더는 이름과 시각만 둔다(제품·수신자·종류는 예외일 때만).
+// 액션은 헤더 끝 인라인 3버튼(답장·지목·⋯)에 둔다. 스레드 패널·종류 배지는 없앴다.
+import { useEffect, useRef, useState } from "react";
+import { Avatar } from "./Avatar.js";
+import { Icon } from "./icons.js";
+import { RichText } from "../lib/markdown.js";
+import { deliveryNotice, fmtFull, fmtTime, groupedWith, plainPreview, senderName } from "../lib/format.js";
+import type { Agent, Message } from "../lib/types.js";
+
+interface Props {
+  m: Message;
+  prev?: Message;
+  agents: Agent[];
+  bySeq: Map<number, Message>;
+  flash?: boolean;
+  onQuoteReply: (m: Message) => void;
+  onMention: (agent: Agent) => void;
+  onCopy: (m: Message) => void;
+  onDelete: (m: Message) => void;
+  onJump: (seq: number) => void;
+}
+
+export function MessageRow({ m, prev, agents, bySeq, flash, onQuoteReply, onMention, onCopy, onDelete, onJump }: Props) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const grouped = groupedWith(prev, m);
+  const isOwner = m.sender.type === "owner";
+  const agent = m.sender.type === "agent" ? agents.find((a) => a.id === m.sender.id) : undefined;
+  const parent = m.reply_to ? bySeq.get(m.reply_to) : undefined;
+  const name = senderName(m);
+  // 아직 서버 응답을 기다리는 낙관 메시지. 전달 상태·삭제 같은 서버 작업은 붙이지 않는다.
+  const pending = m.pending === true;
+  const notice = pending ? null : deliveryNotice(m);
+  // 받는 사람 표시: 오너에게 온 글은 `나에게만`, 비서에게 간 글은 `@이름에게만`.
+  const toMe = m.recipient?.id === "owner";
+  const dm = m.recipient ? (toMe ? "나" : m.recipient.name) : null;
+
+  // Esc: 열린 메뉴만 닫고 이벤트를 소비한다(방 화면의 문서 핸들러가 함께 닫히면 초안이 사라진다).
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [menuOpen]);
+
+  return (
+    <li
+      id={`msg-${m.seq}`}
+      className={
+        "msg group" +
+        (grouped ? " is-grouped" : "") +
+        (isOwner ? " is-owner" : "") +
+        (m.deleted ? " is-deleted" : "") +
+        (pending ? " is-pending" : "") +
+        (flash ? " flash" : "")
+      }
+      data-seq={m.seq}
+    >
+      <div className="msg-gutter">
+        {grouped ? (
+          <span className="msg-gutter-time" title={fmtFull(m.created_at)}>
+            {fmtTime(m.created_at)}
+          </span>
+        ) : (
+          <Avatar name={isOwner ? "나" : m.sender.name || "?"} />
+        )}
+      </div>
+
+      <div className="msg-body">
+        <div className="msg-head">
+          {grouped ? null : isOwner ? (
+            <span className="sr-only">나</span>
+          ) : (
+            <span className="msg-name">{name}</span>
+          )}
+          {grouped ? null : (
+            <span className="msg-time" title={fmtFull(m.created_at)}>
+              {fmtTime(m.created_at)}
+            </span>
+          )}
+          {dm ? (
+            <span className="msg-dm" title={`${dm}에게만`}>
+              {toMe ? "나에게만" : `@${dm}에게만`}
+            </span>
+          ) : null}
+
+          {/* 전송 중(임시 seq)인 글에는 답장·지목·삭제를 붙이지 않는다: 서버에 아직 없는 seq 라
+              답장하면 404 가 되고, 삭제는 지울 대상이 없다. */}
+          {pending ? null : (
+          <div className="msg-actions" role="group" aria-label="메시지 작업">
+            <button type="button" className="msg-action" onClick={() => onQuoteReply(m)} aria-label="답장" title="답장">
+              <Icon name="reply" size={14} />
+            </button>
+            {agent && agent.status === "active" ? (
+              <button type="button" className="msg-action" onClick={() => onMention(agent)} aria-label={`${agent.name} 지목`} title={`@${agent.name} 지목`}>
+                <Icon name="at" size={15} />
+              </button>
+            ) : null}
+            <div
+              className="msg-menu-wrap"
+              ref={menuRef}
+              onKeyDown={(e) => {
+                if (e.key !== "Escape" || !menuOpen) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setMenuOpen(false);
+                menuRef.current?.querySelector<HTMLButtonElement>("[aria-expanded]")?.focus();
+              }}
+            >
+              <button
+                type="button"
+                className="msg-action"
+                aria-expanded={menuOpen}
+                aria-label="더 보기"
+                title="더 보기"
+                onClick={() => setMenuOpen((v) => !v)}
+              >
+                <Icon name="more" size={15} />
+              </button>
+              {menuOpen ? (
+                <div className="msg-menu" role="menu">
+                  {/* 터치 기기에서는 헤더의 인라인 액션을 숨기고(대화 폭 보호) 이 메뉴로만 고른다. */}
+                  <div className="msg-menu-touch">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onQuoteReply(m);
+                      }}
+                    >
+                      <Icon name="reply" size={14} /> 답장
+                    </button>
+                    {agent && agent.status === "active" ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onMention(agent);
+                        }}
+                      >
+                        <Icon name="at" size={14} /> @{agent.name} 지목
+                      </button>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onCopy(m);
+                    }}
+                  >
+                    <Icon name="copy" size={14} /> 본문 복사
+                  </button>
+                  {!m.deleted && !pending ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="is-danger"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onDelete(m);
+                      }}
+                    >
+                      <Icon name="trash" size={14} /> 삭제
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+          )}
+        </div>
+
+        {m.reply_to ? (
+          <button type="button" className="reply-quote" onClick={() => onJump(m.reply_to!)} aria-label="원문으로 이동">
+            {parent ? (
+              <>
+                <strong>{senderName(parent)}</strong> · {parent.deleted ? "삭제된 메시지" : plainPreview(parent.content) || (parent.attachments?.length ? "사진" : "")}
+              </>
+            ) : (
+              <>원문을 불러오지 못했습니다</>
+            )}
+          </button>
+        ) : null}
+
+        <div className="msg-rich">
+          {m.deleted ? (
+            <span className="italic">삭제된 메시지입니다</span>
+          ) : m.content || !m.attachments?.length ? (
+            <RichText content={m.content ?? ""} agents={agents} />
+          ) : null}
+          {!m.deleted && m.attachments?.length ? (
+            <div className={`msg-images${m.attachments.length > 1 ? " is-multi" : ""}`}>
+              {m.attachments.map((a) => (
+                <a
+                  key={a.id}
+                  className="msg-image"
+                  href={a.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={a.name || "그림 크게 보기"}
+                >
+                  <img src={a.url} alt={a.name || "첨부한 그림"} loading="lazy" decoding="async" />
+                </a>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        {pending ? (
+          <span className="msg-notice is-pending" title="서버가 받을 때까지 잠깐 표시됩니다">
+            보내는 중…
+          </span>
+        ) : null}
+        {notice ? (
+          <span className="msg-notice" title={notice.title}>
+            {notice.label}
+          </span>
+        ) : null}
+      </div>
+    </li>
+  );
+}
